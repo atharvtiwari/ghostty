@@ -137,6 +137,8 @@ pub const Window = struct {
 
     blur_region: BlurRegion = .empty,
 
+    quick_terminal_fullscreen: bool = false,
+
     pub fn init(
         alloc: Allocator,
         app: *App,
@@ -336,6 +338,17 @@ pub const Window = struct {
         };
     }
 
+    pub fn toggleQuickTerminalFullscreen(self: *Window) void {
+        if (!self.apprt_window.isQuickTerminal()) return;
+        self.quick_terminal_fullscreen = !self.quick_terminal_fullscreen;
+
+        const fallback_monitor: ?*gdk.Monitor = if (self.apprt_window.as(gtk.Native).getSurface()) |gdk_surface|
+            gdk_surface.getDisplay().getMonitorAtSurface(gdk_surface)
+        else
+            null;
+        self.applyQuickTerminalSize(fallback_monitor);
+    }
+
     fn syncQuickTerminal(self: *Window) !void {
         const window = self.apprt_window.as(gtk.Window);
         const config = if (self.apprt_window.getConfig()) |v|
@@ -424,23 +437,30 @@ pub const Window = struct {
         monitor: *gdk.Monitor,
         apprt_window: *ApprtWindow,
     ) callconv(.c) void {
-        const window = apprt_window.as(gtk.Window);
-        const config = if (apprt_window.getConfig()) |v| v.get() else return;
+        apprt_window.winproto().wayland.applyQuickTerminalSize(monitor);
+    }
+
+    fn applyQuickTerminalSize(self: *Window, fallback_monitor: ?*gdk.Monitor) void {
+        const window = self.apprt_window.as(gtk.Window);
+        const cfg = if (self.apprt_window.getConfig()) |v| v.get() else return;
 
         const resolved_monitor = resolveQuickTerminalMonitor(
-            apprt_window.winproto().wayland.globals,
-            apprt_window,
+            self.globals,
+            self.apprt_window,
         );
         defer if (resolved_monitor) |v| v.unref();
 
         // Use the configured monitor for sizing if not in mouse mode.
-        const size_monitor = resolved_monitor orelse monitor;
+        const size_monitor = resolved_monitor orelse fallback_monitor orelse return;
 
         var monitor_size: gdk.Rectangle = undefined;
         size_monitor.getGeometry(&monitor_size);
+        if (monitor_size.f_width <= 0 or monitor_size.f_height <= 0) return;
 
-        const dims = config.@"quick-terminal-size".calculate(
-            config.@"quick-terminal-position",
+        const dims = quickTerminalTargetDimensions(
+            self.quick_terminal_fullscreen,
+            cfg.@"quick-terminal-size",
+            cfg.@"quick-terminal-position",
             .{
                 .width = @intCast(monitor_size.f_width),
                 .height = @intCast(monitor_size.f_height),
@@ -513,4 +533,50 @@ fn resolveQuickTerminalMonitor(
         first.unref();
         return null;
     };
+}
+
+fn quickTerminalTargetDimensions(
+    fullscreen: bool,
+    size: Config.QuickTerminalSize,
+    position: Config.QuickTerminalPosition,
+    monitor_dims: Config.QuickTerminalSize.Dimensions,
+) Config.QuickTerminalSize.Dimensions {
+    if (fullscreen) return monitor_dims;
+    return size.calculate(position, monitor_dims);
+}
+
+test "quick-terminal fullscreen target dimensions" {
+    const testing = std.testing;
+    const monitor: Config.QuickTerminalSize.Dimensions = .{ .width = 1920, .height = 1080 };
+    const half_size: Config.QuickTerminalSize = .{ .primary = .{ .percentage = 50 } };
+
+    // Fullscreen overrides configured quick-terminal-size across all positions.
+    for (std.meta.tags(Config.QuickTerminalPosition)) |pos| {
+        try testing.expectEqual(
+            monitor,
+            quickTerminalTargetDimensions(true, half_size, pos, monitor),
+        );
+    }
+
+    // Restoring fullscreen returns the configured dimensions for each position.
+    try testing.expectEqual(
+        Config.QuickTerminalSize.Dimensions{ .width = 1920, .height = 540 },
+        quickTerminalTargetDimensions(false, half_size, .top, monitor),
+    );
+    try testing.expectEqual(
+        Config.QuickTerminalSize.Dimensions{ .width = 1920, .height = 540 },
+        quickTerminalTargetDimensions(false, half_size, .bottom, monitor),
+    );
+    try testing.expectEqual(
+        Config.QuickTerminalSize.Dimensions{ .width = 960, .height = 1080 },
+        quickTerminalTargetDimensions(false, half_size, .left, monitor),
+    );
+    try testing.expectEqual(
+        Config.QuickTerminalSize.Dimensions{ .width = 960, .height = 1080 },
+        quickTerminalTargetDimensions(false, half_size, .right, monitor),
+    );
+    try testing.expectEqual(
+        Config.QuickTerminalSize.Dimensions{ .width = 960, .height = 400 },
+        quickTerminalTargetDimensions(false, half_size, .center, monitor),
+    );
 }

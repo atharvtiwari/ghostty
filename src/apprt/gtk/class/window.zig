@@ -1999,6 +1999,15 @@ pub const Window = extern struct {
         self: *Self,
     ) callconv(.c) void {
         _ = surface;
+        if (self.isQuickTerminal()) {
+            switch (self.winproto().*) {
+                .wayland => |*w| {
+                    w.toggleQuickTerminalFullscreen();
+                    return;
+                },
+                else => {},
+            }
+        }
         if (self.as(gtk.Window).isFullscreen() != 0) {
             self.as(gtk.Window).unfullscreen();
         } else {
